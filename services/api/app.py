@@ -1,11 +1,56 @@
 import os
 import urllib.request
+import time
 import redis
 
+
 import psycopg
-from flask import Flask, jsonify
+from flask import Flask, jsonify, Response, request
+from prometheus_client import Counter, Histogram, generate_latest, CONTENT_TYPE_LATEST
 
 app = Flask(__name__)
+
+REQUEST_COUNT = Counter(
+    "orbitstack_http_requests_total",
+    "Total HTTP requests",
+    ["method", "endpoint", "status"]
+)
+
+REQUEST_LATENCY = Histogram(
+    "orbitstack_http_request_duration_seconds",
+    "HTTP request duration in seconds",
+    ["method", "endpoint"]
+)
+
+@app.before_request
+def start_timer():
+    request.start_time = time.perf_counter()
+
+@app.after_request
+def record_metrics(response):
+    if request.endpoint != "metrics":
+        duration = time.perf_counter() - request.start_time
+
+        REQUEST_COUNT.labels(
+            request.method,
+            request.endpoint or "unknown",
+            response.status_code
+        ).inc()
+
+        REQUEST_LATENCY.labels(
+            request.method,
+            request.endpoint or "unknown"
+        ).observe(duration)
+
+    return response
+
+@app.get("/metrics")
+def metrics():
+    return Response(
+        generate_latest(),
+        mimetype=CONTENT_TYPE_LATEST
+    )
+
 redis_client = redis.Redis(
     host=os.getenv("REDIS_HOST", "redis"),
     port=int(os.getenv("REDIS_PORT", "6379")),
